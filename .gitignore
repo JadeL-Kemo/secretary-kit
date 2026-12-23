@@ -1,0 +1,11 @@
+# 本地临时目录与回收站（参考各项目约定；不要提交调查日志或中间产物）
+._temp/
+.recycle/
+
+# 依赖与编辑器产物
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,13 @@
+{
+  "name": "dsh-secretary-suite",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH secretary-style team presets: secretary, project manager, tech lead, programmer, verifier, device operator",
+  "license": "UNLICENSED",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
