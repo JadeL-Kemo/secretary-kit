@@ -2,7 +2,7 @@ import { classifyToolCall } from './lib/classify.js'
 import { buildPrompt, isRootAgent } from './lib/prompt.js'
 
 export const name = 'steward'
-export const inject = ['agents', 'approval']
+export const inject = ['agents', 'approval', 'tools', 'systemPrompt']
 
 const DEFAULTS = {
   ledgerFile: '._docs/authorization-ledger.md',

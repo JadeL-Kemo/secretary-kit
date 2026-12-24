@@ -53,6 +53,10 @@ node scripts/install-steward.mjs             # 复制插件/技能、备份并�
 
 **生效方式**：DSH 会热重载插件与技能。源项目实测：安装后未重启，当前根会话下一轮的系统提示就出现了「总览者守则」与账本快照，技能目录也新增了 `steward-report`。若下一轮未出现，再重启 DSH 并新开会话。脚本本身不重启 DSH。
 
+**故障排查**：插件 `inject` 必须声明 `agents`、`approval`、`tools`、`systemPrompt`——少任何一个，Cordis 会把整个 fiber 标为 `failed`（诊断如 `cannot get property "tools" without inject`），守则与闸门一起静默失效；单测的假上下文发现不了这个问题，靠 `plugin contract` 用例守门。改动插件代码后要触发 profile 重载或重启 DSH，仅覆盖文件不会重新导入模块。怀疑未生效时，先查插件列表里 `dsh-steward` 的 fiber 状态与 DSH 日志。
+
+**生效证据（源项目实测）**：当前根会话里执行草稿目录内的简单写命令 `Set-Content -Path ._temp\steward-probe-evidence\probe-simple.txt -Value probe-simple -Encoding utf8`，会话审计记录 `approval/asked`，reason 为「非只读白名单命令：Set-Content（分段：…）」，随后 `approval/decided: allowed-once` 才写入文件——即使 shell 自动检查本会放行，闸门也会转审批。
+
 回退：把备份目录里的 `package.json`、`pnpm-lock.yaml`、旧链接拷回 profile；删除（或移走）`plugins/dsh-steward` 与 `skills/steward-report`；重启 DSH。
 
 ## 测试
@@ -61,4 +65,4 @@ node scripts/install-steward.mjs             # 复制插件/技能、备份并�
 node --test test/
 ```
 
-19 个用例覆盖：只读工具放行、草稿目录越界/路径穿越/符号链接、`apply_patch` 多文件路径、40+ 只读命令与 50+ 变更/绕过命令分类、守则与账本快照刷新/截断/缺失、插件挂载、`forceAsk` 与 `auto-review` 组合行为、子代理不拦、分类器异常失败关闭。
+20 个用例覆盖：上列全部行为，外加 `inject` 契约（`apply` 用到的服务与拦截点都必须在 `inject` 中声明，防止插件静默失效）。

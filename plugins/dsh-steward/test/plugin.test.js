@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply } from '../index.js'
+import { apply, inject } from '../index.js'
 
 function makeCtx(agents) {
   const listeners = new Map()
@@ -34,6 +34,16 @@ function makeRoot(cwd, override) {
   }
   return { agent, sections }
 }
+
+test('plugin contract: declares inject for every service and interception point used in apply', () => {
+  // Cordis refuses property access on undeclared services ("cannot get property
+  // ... without inject") and marks the whole plugin fiber failed, which silently
+  // removes both the charter and the gate. Regression guard for the 2026-12-24
+  // hot-reload failure caused by omitting tools/systemPrompt.
+  for (const service of ['agents', 'approval', 'tools', 'systemPrompt']) {
+    assert.ok(inject.includes(service), `inject must include ${service}`)
+  }
+})
 
 test('attach: root gets charter section; subagent does not; never is raised to ask', () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
