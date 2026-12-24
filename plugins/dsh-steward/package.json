@@ -1,0 +1,22 @@
+{
+  "name": "dsh-steward",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Steward guard: global-view charter, authorization snapshot, and a fail-closed gate for external state changes in root sessions.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./classify": "./lib/classify.js",
+    "./prompt": "./lib/prompt.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

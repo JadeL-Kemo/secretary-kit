@@ -2,7 +2,7 @@
 
 > 一套可复制的 **AI 多代理协作规范**：用「薄全局底线 + 项目章程 + 角色卡 + 状态卡片 + 独立验证」替代一份塞给所有 Agent 的超大提示词，并附带 DSH 的 6 角色预设包与派工指南。
 
-它不是框架代码，也不是锁死某个厂商的 SDK 配置。主体是纯 Markdown 协作规范；如果你用 DeepSeek Harness（DSH），仓库还提供可直接安装的 `dsh-secretary-suite` 预设插件，把角色人格和工具边界真正装进运行环境。
+它不是框架代码，也不是锁死某个厂商的 SDK 配置。主体是纯 Markdown 协作规范；如果你用 DeepSeek Harness（DSH），仓库还提供可直接安装的 `dsh-secretary-suite` 预设插件（角色人格与派工）和 `dsh-steward` 插件（总览者守则 + 授权账本快照 + 只读闸门），把角色与授权边界真正装进运行环境。
 
 ## 解决什么问题
 
@@ -27,6 +27,7 @@
 | 派工有纪律 | 按角色路由，默认同时活跃队友 2–4 人、典型上限 6 人；能 1 人完成不派 2 人；实现与独立验证分开 |
 | 证据与工程底线 | 事实/推测/未验证分开；先基线后变更；先低阈值演练再上生产；失败可回退；删除先入 `.recycle` |
 | 权限原文跟踪 | 只读调查 ≠ 授权修改；旧授权不能自动延续到新阶段；用户纠正的措辞进术语表 |
+| 总览者护栏（DSH 插件 `dsh-steward`） | 根会话每轮注入总览者守则 + `._docs/authorization-ledger.md` 生效授权快照；非只读工具调用先询问、只读调查与草稿放行、未知工具失败关闭；报告按 `steward-report` 标准写 |
 
 完整说明见 [`._docs/secretary-kit/README.md`](._docs/secretary-kit/README.md)。
 
@@ -56,12 +57,25 @@ AGENTS.md                              # 通用项目协作章程模板（复制
       handoff-card.md                  # 交接卡
       task-card.md                     # 任务卡
       role-card.md                     # 新角色卡骨架
+      authorization-ledger.md        # 授权账本模板（当前生效授权的唯一事实源）
     preset-bundle/                     # DSH 预设插件 dsh-secretary-suite
       package.json
       cordis.patch.yml                 # 6 个角色预设 + 人格 + 子代理派工配置
       README.md                        # 安装、切换默认秘书、验证与卸载
+skills/
+  steward-report/
+    SKILL.md                           # 负责人/秘书的报告标准（结论先行、证据分级、四类模板、自检与反模式）
+plugins/
+  dsh-steward/                         # DSH 插件：总览者守则 + 授权账本快照 + 只读闸门
+    package.json
+    cordis.patch.yml
+    index.js                           # 挂载守则、每轮重读账本、tools/pre-execute 分类询问、根会话强制 ask
+    lib/classify.js                    # 工具/命令只读分类器（._docs/._temp 草稿白名单）
+    lib/prompt.js                      # 总览者守则、账本快照读取、根会话判定
+    test/                              # node --test 用例（19 个）
 scripts/
   install-presets.mjs                  # 生成可安装的预设目录（填入本机 DSH 技能路径）
+  install-steward.mjs                  # 安装 dsh-steward 插件与 steward-report 技能，备份并改 desktop profile
 ```
 
 ## 快速开始
@@ -86,9 +100,27 @@ node scripts/install-presets.mjs
 
 > 预设包依赖 DSH 的 `@deepseek-ai/dsh-agent-preset` 机制，在 DSH 桌面版上开发并验证过源项目装机版；其他 DSH 版本请先核对内置预设的插件列表再安装。只使用规范本身时不需要安装任何东西。
 
+### 3. 给 DSH 装总览者护栏：`dsh-steward` + `steward-report`
+
+预设解决「你是谁」，`dsh-steward` 解决「长对话里别忘了授权边界、别从总览者滑成无人看守的执行器」：
+
+- 给**根会话**（非子代理）常驻注入总览者守则，并每轮从 `._docs/authorization-ledger.md` 读取当前生效授权快照；改了账本下一轮即刷新。
+- 根会话调用工具时先过只读分类：`._docs/`、`._temp/` 内草稿与只读调查直接放行；写项目文件、改配置、设备操作、发布、删除、未知工具一律转为询问用户（失败关闭）。
+- 根会话审批策略抬到 `ask`，避免 `never` / Full access 让闸门的询问弹不出来；`auto-review` 的自动放行遇下游询问会原样返回，不会绕过。
+- 报告标准装成 `steward-report` 技能：结论先行、证据可复核、区分「做了 / 装上 / 生效」、事实/推测/未验证分开、未验证与风险单列。
+
+```powershell
+node scripts/install-steward.mjs --dry-run   # 先看计划
+node scripts/install-steward.mjs             # 复制插件/技能、备份 profile、停用 dsh-default-auto-approval
+```
+
+脚本会备份 `package.json`、`pnpm-lock.yaml` 与旧 `node_modules` 链接到 `<DSH_HOME>/backups/steward-install-<时间>`，再从 profile 的 dependencies / bundles 移除旧自动放行插件 `dsh-default-auto-approval`、加入 `dsh-steward`。详细配置、放行/拦截口径与回退方式见 [`plugins/dsh-steward/README.md`](plugins/dsh-steward/README.md)。
+
 ## 已知边界与验证状态
 
 - **预设不是安全沙箱**。验证员预设关闭了 fs 写入/编辑工具，但仍保留只读用途的 Shell/PowerShell；其他预设保留全部工具。写入边界靠任务卡、单写者、用户授权与审查约束。不要把未受信任的指令或密钥交给它。
+- **`dsh-steward` 是护栏，不是安全沙箱**。它只拦根会话对已知 DSH 工具的**直接调用**；子代理按各自预设/审批运行，脚本内部行为、MCP 与外部进程不在覆盖范围。只读白名单保守优先，正常但复杂的只读命令可能被要求确认；`._docs/`、`._temp/` 内脚本按草稿信任，不要放入不受信任的脚本。
+- **`dsh-steward` 验证状态**（源项目装机版，2026-12-24）：19 个单测全部通过（工具分类、路径越界/符号链接、`apply_patch` 多路径、守则/账本快照刷新、插件挂载、`forceAsk` 与 `auto-review` 组合、分类器异常失败关闭）。安装后在本机实测：**未重启 DSH**，当前根会话下一轮的系统提示已出现总览者守则与账本快照，技能目录出现 `steward-report`；根会话执行 `Set-Content` 写文件时被闸门转为审批（会话日志 `approval/asked` 原因为 `非只读白名单命令：Set-Content…`），审批返回 `allowed-once` 后才执行。未验证：其他 DSH 版本、非 Windows、子代理与非直接工具调用的覆盖。另：DSH 自带的 shell 安全检查可能在闸门之前先弹审批（如含脚本块/括号的命令），此时用户仍会被询问，但审批原因来自该检查而非 `dsh-steward`。
 - **源项目装机版已验证**（DSH 桌面版，Windows，2026-12-23）：安装后的静态配置加载通过；新会话默认进入秘书角色，任务板/团队工具可用。
 - **发布版与使用前仍需验证**：本仓库公开版由同一套文件脱敏而来，发布前做了静态检查与生成脚本试跑，但未在全新机器重装。通过 `subagent` + `agent_preset` 实际派工到各角色预设、验证员的只读工具边界、技能自动加载也仍待真实任务演练；在正式重度使用前，请先按预设包 README 做一次小任务演练并检查子代理角色。
 - **通用性**：角色卡与模板是纯 Markdown，可用于其他多 Agent 宿主或人工团队；只是需要手动复制对应角色提示。`install-presets.mjs` 目前面向 DSH。

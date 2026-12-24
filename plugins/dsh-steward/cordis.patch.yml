@@ -1,0 +1,8 @@
+- insert:
+    - id: steward
+      name: dsh-steward
+      config:
+        ledgerFile: ._docs/authorization-ledger.md
+        maxLedgerChars: 6000
+        enforcement: true
+        forceAsk: true
