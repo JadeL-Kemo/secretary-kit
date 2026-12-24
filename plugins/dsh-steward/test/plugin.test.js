@@ -3,11 +3,19 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply, inject } from '../index.js'
+import { apply, inject, isAllowedRootTool } from '../index.js'
 
-function makeCtx(agents) {
+const ALL_TOOLS = [
+  { name: 'read' }, { name: 'glob' }, { name: 'grep' }, { name: 'web_search' },
+  { name: 'write' }, { name: 'edit' }, { name: 'apply_patch' }, { name: 'present' },
+  { name: 'subagent' }, { name: 'session_search' }, { name: 'team_task_list' },
+  { name: 'compress' }, { name: 'decompress' }, { name: 'acp_status' },
+  { name: 'pwsh' }, { name: 'cua_run_code' }, { name: 'plugin_manager' }, { name: 'skill' },
+]
+
+function makeCtx(agents, { allTools = ALL_TOOLS, visibleTools = ALL_TOOLS } = {}) {
   const listeners = new Map()
-  const calls = { setPolicy: [] }
+  const calls = { setPolicy: [], restrict: [] }
   const approval = {
     overrideOf: (session) => session._override,
     setPolicy: (agent, policy) => { calls.setPolicy.push({ agent, policy }); agent.session._override = policy },
@@ -15,6 +23,13 @@ function makeCtx(agents) {
   const ctx = {
     agents: { list: () => agents },
     approval,
+    tools: {
+      getAll: (scope) => (scope ? visibleTools : allTools),
+    },
+    effect: (fn) => {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
     logger: { info() {}, warn() {} },
     on(event, fn, opts) {
       const arr = listeners.get(event) ?? []
@@ -26,13 +41,29 @@ function makeCtx(agents) {
   return { ctx, listeners, calls }
 }
 
-function makeRoot(cwd, override) {
+function makeRoot(cwd, override, { withSystemPrompt = true, withTools = true } = {}) {
   const sections = []
+  const restrictions = []
   const agent = {
     session: { header: { cwd }, _override: override },
-    ctx: { systemPrompt: { section: (s) => { sections.push(s); return () => {} } } },
+    ctx: {},
   }
-  return { agent, sections }
+  if (withSystemPrompt) {
+    agent.ctx.systemPrompt = { section: (s) => { sections.push(s); return () => {} } }
+  }
+  if (withTools) {
+    agent.ctx.tools = { restrict: (filter) => { restrictions.push(filter); return () => {} } }
+  }
+  return { agent, sections, restrictions }
+}
+
+function tmpWorkspace() {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
+  fs.mkdirSync(path.join(cwd, '._docs'), { recursive: true })
+  fs.mkdirSync(path.join(cwd, '._temp'), { recursive: true })
+  fs.mkdirSync(path.join(cwd, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(cwd, '._docs', 'authorization-ledger.md'), '<!-- steward:snapshot:start -->\n- [A1] 生效\n<!-- steward:snapshot:end -->\n')
+  return cwd
 }
 
 test('plugin contract: declares inject for every service and interception point used in apply', () => {
@@ -45,29 +76,101 @@ test('plugin contract: declares inject for every service and interception point 
   }
 })
 
-test('attach: root gets charter section; subagent does not; never is raised to ask', () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
-  fs.mkdirSync(path.join(cwd, '._docs'), { recursive: true })
-  fs.writeFileSync(path.join(cwd, '._docs', 'authorization-ledger.md'), '<!-- steward:snapshot:start -->\n- [A1] 生效\n<!-- steward:snapshot:end -->\n')
+test('root allowlist keeps read/delegate/report tools and drops shell, desktop, plugin and skill tools', () => {
+  for (const name of ['read', 'grep', 'web_search', 'session_search', 'team_task_update', 'acp_status', 'subagent', 'write', 'edit', 'apply_patch', 'present']) {
+    assert.equal(isAllowedRootTool(name), true, `${name} should be allowed`)
+  }
+  for (const name of ['pwsh', 'cua_run_code', 'plugin_manager', 'skill', 'terminal_open', 'job_kill', 'run_code', 'workflow', 'ralph', 'schedule_create', 'enter_worktree', '']) {
+    assert.equal(isAllowedRootTool(name), false, `${name} should not be allowed`)
+  }
+})
+
+test('attach: root gets a complete scoped charter and a tool restriction; subagent gets neither; never is raised to ask', () => {
+  const cwd = tmpWorkspace()
   const root = makeRoot(cwd, 'never')
-  const child = { session: { header: { cwd, origin: 'subagent' }, _override: 'never' }, ctx: { systemPrompt: { section() { throw new Error('should not attach') } } } }
+  const childRestrictions = []
+  const child = {
+    session: { header: { cwd, origin: 'subagent' }, _override: 'never' },
+    ctx: {
+      systemPrompt: { section() { throw new Error('should not attach') } },
+      tools: { restrict(f) { childRestrictions.push(f) } },
+    },
+  }
   const { ctx, calls } = makeCtx([root.agent, child])
   apply(ctx, {})
   assert.equal(root.sections.length, 1)
   assert.equal(root.sections[0].name, 'steward:charter')
   assert.equal(root.sections[0].order, 450)
   assert.equal(root.sections[0].interpolate, false)
+  assert.equal(root.sections[0].complete, true)
   const text = root.sections[0].text()
   assert.match(text, /总览者守则/)
+  assert.match(text, /你不再直接执行/)
+  assert.match(text, /结论先行/)
   assert.match(text, /\[A1\] 生效/)
-  assert.deepEqual(calls.setPolicy.map(c => [c.agent.session.header.cwd, c.policy]), [[cwd, 'ask']])
+  assert.equal(root.restrictions.length, 1)
+  const allowed = root.restrictions[0].allow
+  assert.ok(Array.isArray(allowed))
+  assert.ok(allowed.includes('read') && allowed.includes('write') && allowed.includes('subagent'))
+  assert.ok(!allowed.includes('pwsh') && !allowed.includes('skill') && !allowed.includes('plugin_manager'))
+  assert.equal(childRestrictions.length, 0)
+  assert.equal(calls.setPolicy.length, 1)
+  assert.equal(calls.setPolicy[0].policy, 'ask')
   assert.equal(root.agent.session._override, 'ask')
 })
 
-test('pre-execute listener: root outside write asks with bilingual reason; scratch write passes to next', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
-  fs.mkdirSync(path.join(cwd, '._docs'), { recursive: true })
-  fs.mkdirSync(path.join(cwd, 'src'), { recursive: true })
+test('complete charter never falls back to an unscoped section; completePrompt:false keeps the legacy behaviour', () => {
+  const cwd = tmpWorkspace()
+  const unscoped = []
+  // Root without a scoped systemPrompt: complete must be skipped, not registered globally.
+  const scopedMissing = makeRoot(cwd, 'ask', { withSystemPrompt: false })
+  const a = makeCtx([scopedMissing.agent])
+  a.ctx.systemPrompt = { section: (s) => { unscoped.push(s); return () => {} } }
+  apply(a.ctx, {})
+  assert.equal(unscoped.length, 0)
+  assert.equal(scopedMissing.restrictions.length, 1, 'tool restriction still applies when charter registration is skipped')
+
+  // Legacy mode: non-complete section, scoped first, unrestricted prompt assembly untouched.
+  const legacy = makeRoot(cwd, 'ask')
+  const b = makeCtx([legacy.agent])
+  b.ctx.systemPrompt = { section: (s) => { unscoped.push(s); return () => {} } }
+  apply(b.ctx, { completePrompt: false })
+  assert.equal(legacy.sections.length, 1)
+  assert.equal(legacy.sections[0].complete, undefined)
+  assert.equal(unscoped.length, 0)
+})
+
+test('restrictTools:false leaves root tools untouched', () => {
+  const cwd = tmpWorkspace()
+  const root = makeRoot(cwd, 'ask')
+  const { ctx } = makeCtx([root.agent])
+  apply(ctx, { restrictTools: false })
+  assert.equal(root.restrictions.length, 0)
+})
+
+test('deny fallback: when the allow restriction is rejected, visible non-allowlisted tools are denied by name', async () => {
+  const cwd = tmpWorkspace()
+  const root = makeRoot(cwd, 'ask')
+  root.agent.ctx.tools.restrict = (filter) => {
+    if (filter.allow) throw new Error('allow name not inherited')
+    root.restrictions.push(filter)
+    return () => {}
+  }
+  const { ctx, listeners } = makeCtx([root.agent])
+  apply(ctx, {})
+  assert.equal(root.restrictions.length, 1)
+  assert.ok(Array.isArray(root.restrictions[0].deny))
+  assert.ok(root.restrictions[0].deny.includes('pwsh'))
+  assert.ok(root.restrictions[0].deny.includes('cua_run_code'))
+  assert.ok(!root.restrictions[0].deny.includes('read'))
+  // Pre-execute still asks for non-writing tools.
+  const call = listeners.get('tools/pre-execute')[0].fn
+  const res = await call({ name: 'pwsh', arguments: { command: 'Remove-Item AGENTS.md' }, agent: root.agent }, async () => ({ kind: 'allow' }))
+  assert.equal(res.kind, 'ask')
+})
+
+test('pre-execute: root writes outside ._docs/._temp are denied outright; scratch writes pass to next', async () => {
+  const cwd = tmpWorkspace()
   const root = makeRoot(cwd, 'ask')
   const { ctx, listeners } = makeCtx([root.agent])
   apply(ctx, {})
@@ -78,19 +181,34 @@ test('pre-execute listener: root outside write asks with bilingual reason; scrat
 
   let nextCalled = 0
   const downstream = async () => { nextCalled++; return { kind: 'allow' } }
+
   const bad = await call({ name: 'write', arguments: { file_path: 'src/app.js' }, agent: root.agent }, downstream)
-  assert.equal(bad.kind, 'ask')
-  assert.match(bad.displayReason.zh, /总览者闸门/)
+  assert.equal(bad.kind, 'deny')
+  assert.match(bad.reason, /总览者闸门/)
+  assert.match(bad.reason, /只能写入/)
   assert.match(bad.reason, /src/)
   assert.equal(nextCalled, 0)
 
-  const good = await call({ name: 'write', arguments: { file_path: '._docs/report.md' }, agent: root.agent }, downstream)
-  assert.equal(good.kind, 'allow')
-  assert.equal(nextCalled, 1)
+  const badEdit = await call({ name: 'edit', arguments: { file_path: 'AGENTS.md' }, agent: root.agent }, downstream)
+  assert.equal(badEdit.kind, 'deny')
+
+  const badPatch = await call({ name: 'apply_patch', arguments: { input: '*** Begin Patch\n*** Update File: index.js\n@@\n-a\n+b\n*** End Patch' }, agent: root.agent }, downstream)
+  assert.equal(badPatch.kind, 'deny')
+
+  const badDecompress = await call({ name: 'decompress', arguments: { blockId: 'b1', toFile: 'src/out.txt' }, agent: root.agent }, downstream)
+  assert.equal(badDecompress.kind, 'deny')
+
+  for (const file_path of ['._docs/report.md', '._temp/notes/draft.md']) {
+    const good = await call({ name: 'write', arguments: { file_path }, agent: root.agent }, downstream)
+    assert.equal(good.kind, 'allow')
+  }
+  const goodPatch = await call({ name: 'apply_patch', arguments: { input: '*** Begin Patch\n*** Update File: ._docs/report.md\n@@\n-a\n+b\n*** End Patch' }, agent: root.agent }, downstream)
+  assert.equal(goodPatch.kind, 'allow')
+  assert.equal(nextCalled, 3)
 })
 
 test('pre-execute listener: child agents pass straight through', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
+  const cwd = tmpWorkspace()
   const child = { session: { header: { cwd, origin: 'subagent' } } }
   const { ctx, listeners } = makeCtx([])
   apply(ctx, {})
@@ -102,8 +220,7 @@ test('pre-execute listener: child agents pass straight through', async () => {
 })
 
 test('auto-review composition: an ask returned downstream stays an ask', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
-  fs.mkdirSync(path.join(cwd, '._docs'), { recursive: true })
+  const cwd = tmpWorkspace()
   const root = makeRoot(cwd, 'ask')
   const { ctx, listeners } = makeCtx([root.agent])
   apply(ctx, {})
@@ -119,23 +236,25 @@ test('auto-review composition: an ask returned downstream stays an ask', async (
 })
 
 test('existing agents are attached at apply time; created agents via event; no double attach', () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
-  fs.mkdirSync(path.join(cwd, '._docs'), { recursive: true })
+  const cwd = tmpWorkspace()
   const preset = makeRoot(cwd, 'ask')
   const { ctx, listeners } = makeCtx([preset.agent])
   apply(ctx, {})
   assert.equal(preset.sections.length, 1)
+  assert.equal(preset.restrictions.length, 1)
   const created = makeRoot(cwd, 'ask')
   const handler = listeners.get('agent/created')[0].fn
   const ret = handler({ agent: created.agent, source: 'startup' })
   assert.equal(ret, undefined)
   assert.equal(created.sections.length, 1)
+  assert.equal(created.restrictions.length, 1)
   handler({ agent: created.agent, source: 'startup' })
   assert.equal(created.sections.length, 1)
+  assert.equal(created.restrictions.length, 1)
 })
 
-test('classifier exceptions fail closed as ask', async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-plugin-'))
+test('classifier exceptions fail closed: write-capable tools are denied as ask, not auto-allowed', async () => {
+  const cwd = tmpWorkspace()
   const root = makeRoot(cwd, 'ask')
   const { ctx, listeners } = makeCtx([root.agent])
   apply(ctx, {})
@@ -145,7 +264,7 @@ test('classifier exceptions fail closed as ask', async () => {
   Object.defineProperty(args, 'file_path', { get() { throw new Error('boom') }, enumerable: true })
   let called = 0
   const res = await call({ name: 'write', arguments: args, agent: root.agent }, async () => { called++; return { kind: 'allow' } })
-  assert.equal(res.kind, 'ask')
+  assert.equal(res.kind, 'deny')
   assert.equal(called, 0)
-  assert.match(res.displayReason.zh, /分类器出错/)
+  assert.match(res.reason, /分类器出错/)
 })
